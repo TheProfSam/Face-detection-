@@ -9,11 +9,11 @@
     "web": "expo start --web"
   },
   "dependencies": {
-    "expo": "~52.0.28",
-    "expo-status-bar": "~2.0.1",
-    "react": "18.3.1",
-    "react-native": "0.76.6",
-    "expo-image-picker": "~16.0.5"
+    "expo": "~54.0.38",
+    "expo-image-picker": "~17.0.11",
+    "expo-status-bar": "^58.0.5",
+    "react": "^19.1.0",
+    "react-native": "^0.81.0"
   },
   "devDependencies": {
     "@babel/core": "^7.20.0"
