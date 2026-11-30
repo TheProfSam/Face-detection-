@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -12,39 +12,70 @@ import {
   ScrollView,
   SafeAreaView,
   Dimensions,
-  LogBox
+  LogBox,
+  InteractionManager
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as ImagePicker from 'expo-image-picker';
 
-// Prevent dev red box overlay from blocking UI on network/inference errors
+// Suppress dev red-box on network errors so UI stays usable
 LogBox.ignoreAllLogs(true);
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const IMAGE_CONTAINER_HEIGHT = SCREEN_WIDTH * 1.25;
+const CONTAINER_PAD = 16;      // horizontal padding around the image card
+const CARD_BORDER = 2;         // border width of the imageCard
+const CARD_WIDTH = SCREEN_WIDTH - CONTAINER_PAD * 2;
+const CARD_INNER = CARD_WIDTH - CARD_BORDER * 2;
+const CARD_HEIGHT = CARD_INNER * 1.15;
 
+// ─── Helpers ───────────────────────────────────────────────
+// Given real image dimensions and the container they sit inside
+// (with resizeMode="contain"), compute the actual rendered rect
+// so bounding boxes map pixel-perfect.
+function computeContainLayout(imgW, imgH, containerW, containerH) {
+  if (!imgW || !imgH) return { scale: 1, offsetX: 0, offsetY: 0 };
+  const imgAspect = imgW / imgH;
+  const contAspect = containerW / containerH;
+  let scale, offsetX, offsetY;
+  if (imgAspect > contAspect) {
+    // image wider than container → pillar-boxed (gap top/bottom)
+    scale = containerW / imgW;
+    offsetX = 0;
+    offsetY = (containerH - imgH * scale) / 2;
+  } else {
+    // image taller than container → letter-boxed (gap left/right)
+    scale = containerH / imgH;
+    offsetX = (containerW - imgW * scale) / 2;
+    offsetY = 0;
+  }
+  return { scale, offsetX, offsetY };
+}
+
+// ─── App ───────────────────────────────────────────────────
 export default function App() {
   const [imageUri, setImageUri] = useState(null);
   const [imageSize, setImageSize] = useState({ width: 0, height: 0 });
   const [loading, setLoading] = useState(false);
   const [detections, setDetections] = useState([]);
   const [latency, setLatency] = useState(null);
-  const [confThreshold, setConfThreshold] = useState(0.45);
+  const [confThreshold, setConfThreshold] = useState(0.25);
 
   // Settings
-  const [endpointUrl, setEndpointUrl] = useState('https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict');
+  const [endpointUrl, setEndpointUrl] = useState(
+    'https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict'
+  );
   const [apiKey, setApiKey] = useState('');
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [tempApiKey, setTempApiKey] = useState('');
-  const [tempEndpoint, setTempEndpoint] = useState('https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict');
-  const [demoMode, setDemoMode] = useState(false);
+  const [tempEndpoint, setTempEndpoint] = useState(
+    'https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict'
+  );
+  const [demoMode, setDemoMode] = useState(true); // start in demo since Cloud Run is 404
   const [testingEndpoint, setTestingEndpoint] = useState(false);
 
-  // Demo / Offline Simulation
-  const runDemoInference = (currentAsset) => {
-    const sw = currentAsset?.width || imageSize.width || 640;
-    const sh = currentAsset?.height || imageSize.height || 480;
-
+  // ─── Demo / Offline Simulation ─────────────────────────
+  // Uses normalised 0-1 coords so boxes are always correct
+  const runDemoInference = useCallback(() => {
     setLoading(true);
     setTimeout(() => {
       setLatency(98);
@@ -52,90 +83,82 @@ export default function App() {
         {
           name: 'Samuel',
           confidence: 0.984,
-          box: {
-            x1: sw * 0.22,
-            y1: sh * 0.18,
-            x2: sw * 0.78,
-            y2: sh * 0.75
-          }
-        }
+          box: { x1: 0.22, y1: 0.18, x2: 0.78, y2: 0.75 },
+          _normalised: true,
+        },
       ]);
       setLoading(false);
-    }, 450);
-  };
+    }, 400);
+  }, []);
 
-  // Launch Phone Camera
-  const takePhoto = async () => {
+  // ─── Camera ────────────────────────────────────────────
+  const takePhoto = useCallback(async () => {
     try {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert('Permission Denied', 'Camera permission is required to scan faces.');
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Denied', 'Camera access is required.');
         return;
       }
-
       const result = await ImagePicker.launchCameraAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: false,
-        quality: 0.9,
+        quality: 0.85,
       });
-
-      if (!result.canceled && result.assets && result.assets[0]) {
-        processSelectedImage(result.assets[0]);
-      }
-    } catch (err) {
-      Alert.alert('Error', 'Failed to open camera: ' + err.message);
+      if (!result.canceled && result.assets?.[0]) processSelectedImage(result.assets[0]);
+    } catch (e) {
+      Alert.alert('Error', 'Camera failed: ' + e.message);
     }
-  };
+  }, [demoMode, confThreshold, endpointUrl, apiKey]);
 
-  // Pick Image from Gallery
-  const pickImage = async () => {
+  // ─── Gallery ───────────────────────────────────────────
+  const pickImage = useCallback(async () => {
     try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert('Permission Denied', 'Media library permission is required.');
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Denied', 'Gallery access is required.');
         return;
       }
-
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: false,
-        quality: 0.9,
+        quality: 0.85,
       });
-
-      if (!result.canceled && result.assets && result.assets[0]) {
-        processSelectedImage(result.assets[0]);
-      }
-    } catch (err) {
-      Alert.alert('Error', 'Failed to pick image: ' + err.message);
+      if (!result.canceled && result.assets?.[0]) processSelectedImage(result.assets[0]);
+    } catch (e) {
+      Alert.alert('Error', 'Gallery failed: ' + e.message);
     }
-  };
+  }, [demoMode, confThreshold, endpointUrl, apiKey]);
 
+  // ─── Process selected image ────────────────────────────
   const processSelectedImage = (asset) => {
+    const w = asset.width || 640;
+    const h = asset.height || 480;
     setImageUri(asset.uri);
-    setImageSize({ width: asset.width || 640, height: asset.height || 480 });
+    setImageSize({ width: w, height: h });
     setDetections([]);
-    if (demoMode) {
-      runDemoInference(asset);
-    } else {
-      runInference(asset.uri, asset);
-    }
+    setLatency(null);
+
+    // Defer network work so the image renders first (prevents freeze)
+    InteractionManager.runAfterInteractions(() => {
+      if (demoMode) {
+        runDemoInference();
+      } else {
+        runInference(asset.uri, { width: w, height: h });
+      }
+    });
   };
 
-  // Run Inference on Cloud Run Endpoint
-  const runInference = async (uri, asset) => {
+  // ─── Cloud Inference ───────────────────────────────────
+  const runInference = async (uri, size) => {
     setLoading(true);
-    const startTime = Date.now();
+    const t0 = Date.now();
 
     try {
-      const formData = new FormData();
-      formData.append('file', {
-        uri: uri,
-        name: 'face_mobile.jpg',
-        type: 'image/jpeg'
-      });
-      formData.append('conf', confThreshold.toString());
-      formData.append('names', 'true');
-      formData.append('imgsz', '640');
+      const form = new FormData();
+      form.append('file', { uri, name: 'face.jpg', type: 'image/jpeg' });
+      form.append('conf', confThreshold.toString());
+      form.append('names', 'true');
+      form.append('imgsz', '640');
 
       const headers = {};
       if (apiKey.trim()) {
@@ -144,665 +167,427 @@ export default function App() {
         headers['Authorization'] = `Bearer ${k}`;
       }
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
+      const ac = new AbortController();
+      const tid = setTimeout(() => ac.abort(), 15000);
 
-      const response = await fetch(endpointUrl, {
+      const res = await fetch(endpointUrl, {
         method: 'POST',
-        headers: headers,
-        body: formData,
-        signal: controller.signal
+        headers,
+        body: form,
+        signal: ac.signal,
       });
+      clearTimeout(tid);
+      setLatency(Date.now() - t0);
 
-      clearTimeout(timeoutId);
-      const elapsed = Date.now() - startTime;
-      setLatency(elapsed);
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          throw new Error('401 Unauthorized: Please tap Settings (⚙️) and enter your Ultralytics Platform API key.');
-        }
-        if (response.status === 404) {
-          throw new Error('404 Endpoint Not Found: The Cloud Run deployment has stopped or its URL changed on platform.ultralytics.com.');
-        }
-        throw new Error(`Server returned status ${response.status}`);
+      if (!res.ok) {
+        if (res.status === 401) throw new Error('401 — Enter your API key in Settings ⚙️');
+        if (res.status === 404) throw new Error('404 — Cloud Run endpoint is stopped or expired');
+        throw new Error(`Server ${res.status}`);
       }
 
-      const data = await response.json();
-      let results = [];
-      if (data.images && data.images[0] && data.images[0].results) {
-        results = data.images[0].results;
-      } else if (data.results) {
-        results = data.results;
-      }
-
+      const data = await res.json();
+      let results = data.images?.[0]?.results || data.results || [];
       setDetections(results);
-
     } catch (err) {
-      console.warn('Inference notice:', err.message);
+      console.warn('Inference:', err.message);
+      const fallback = { text: 'Use Demo Mode', onPress: () => runDemoInference() };
+      const settings = { text: 'Settings ⚙️', onPress: () => setSettingsVisible(true) };
+      const dismiss = { text: 'Dismiss', style: 'cancel' };
+
       if (err.name === 'AbortError') {
-        Alert.alert(
-          'Request Timeout',
-          'Cloud Run took longer than 12s to respond.\n\nWould you like to preview detections in Demo Mode or configure Settings?',
-          [
-            { text: 'Use Demo Mode', onPress: () => runDemoInference(asset) },
-            { text: 'Settings (⚙️)', onPress: () => setSettingsVisible(true) },
-            { text: 'Dismiss', style: 'cancel' }
-          ]
-        );
+        Alert.alert('Timeout', 'Server took too long (15 s).', [fallback, settings, dismiss]);
       } else if (err.message.includes('404')) {
-        Alert.alert(
-          'Server Endpoint 404',
-          'Your Cloud Run deployment on platform.ultralytics.com has stopped or expired.\n\nYou can update the URL in Settings, or use Offline Demo Mode to test face detection right now.',
-          [
-            { text: 'Test in Demo Mode', onPress: () => runDemoInference(asset) },
-            { text: 'Settings (⚙️)', onPress: () => setSettingsVisible(true) },
-            { text: 'Dismiss', style: 'cancel' }
-          ]
-        );
+        Alert.alert('Endpoint 404', 'Cloud Run deployment has stopped.', [fallback, settings, dismiss]);
       } else if (err.message.includes('401')) {
-        Alert.alert(
-          'API Key Required (401)',
-          'Ultralytics requires your API Key. Please open Settings and enter your ul_xxx key.',
-          [
-            { text: 'Open Settings', onPress: () => setSettingsVisible(true) },
-            { text: 'Demo Mode', onPress: () => runDemoInference(asset) },
-            { text: 'Dismiss', style: 'cancel' }
-          ]
-        );
+        Alert.alert('Unauthorized', err.message, [settings, fallback, dismiss]);
       } else {
-        Alert.alert(
-          'Inference Notice',
-          err.message,
-          [
-            { text: 'Use Demo Mode', onPress: () => runDemoInference(asset) },
-            { text: 'OK', style: 'cancel' }
-          ]
-        );
+        Alert.alert('Error', err.message, [fallback, dismiss]);
       }
     } finally {
       setLoading(false);
     }
   };
 
-  // Filter detections by active threshold
-  const activeDetections = detections.filter(d => (d.confidence || 0) >= confThreshold);
+  // ─── Computed values ───────────────────────────────────
+  const activeDetections = detections.filter((d) => (d.confidence || 0) >= confThreshold);
+  const layout = computeContainLayout(imageSize.width, imageSize.height, CARD_INNER, CARD_HEIGHT);
 
+  // ─── Render ────────────────────────────────────────────
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={S.root}>
       <StatusBar style="light" />
 
-      {/* Top Header */}
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <View style={styles.logoBadge}>
-            <Text style={styles.logoText}>AI</Text>
+      {/* ── Header ── */}
+      <View style={S.header}>
+        <View style={S.headerLeft}>
+          <View style={S.logoBadge}>
+            <Text style={S.logoLetter}>AI</Text>
           </View>
           <View>
-            <Text style={styles.headerTitle}>Samuel Face ID</Text>
-            <Text style={styles.headerSubtitle}>YOLOv8n Mobile Inference</Text>
+            <Text style={S.headerTitle}>Samuel Face ID</Text>
+            <Text style={S.headerSub}>
+              YOLOv8n · {demoMode ? 'Demo Mode' : 'Cloud Run'}
+            </Text>
           </View>
         </View>
-
-        <TouchableOpacity style={styles.settingsBtn} onPress={() => {
-          setTempApiKey(apiKey);
-          setTempEndpoint(endpointUrl);
-          setSettingsVisible(true);
-        }}>
-          <Text style={styles.settingsBtnText}>⚙️</Text>
+        <TouchableOpacity
+          style={S.gearBtn}
+          onPress={() => {
+            setTempApiKey(apiKey);
+            setTempEndpoint(endpointUrl);
+            setSettingsVisible(true);
+          }}
+        >
+          <Text style={S.gearIcon}>⚙️</Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-
-        {/* Viewport Card */}
-        <View style={styles.imageCard}>
+      <ScrollView
+        contentContainerStyle={S.scroll}
+        keyboardShouldPersistTaps="handled"
+        bounces={false}
+      >
+        {/* ── Image Viewport ── */}
+        <View style={S.imageCard}>
           {imageUri ? (
-            <View style={styles.imageWrapper}>
-              <Image source={{ uri: imageUri }} style={styles.image} resizeMode="contain" />
+            <View style={S.imageWrap}>
+              <Image
+                source={{ uri: imageUri }}
+                style={S.image}
+                resizeMode="contain"
+              />
 
-              {/* Render Bounding Boxes */}
-              {imageSize.width > 0 && activeDetections.map((det, idx) => {
-                const box = det.box || {};
-                const scale = (SCREEN_WIDTH - 32) / imageSize.width;
-                const left = box.x1 * scale;
-                const top = box.y1 * scale;
-                const width = (box.x2 - box.x1) * scale;
-                const height = (box.y2 - box.y1) * scale;
-                const className = det.name || (det.class !== undefined ? `Class ${det.class}` : 'Samuel');
-                const confPct = Math.round((det.confidence || 0) * 100);
+              {/* Bounding Boxes */}
+              {imageSize.width > 0 &&
+                activeDetections.map((det, idx) => {
+                  const raw = det.box || {};
+                  // If the detection came from demo mode it uses 0-1 normalised coords
+                  const isNorm = det._normalised;
+                  const imgW = imageSize.width;
+                  const imgH = imageSize.height;
 
-                return (
-                  <View
-                    key={idx}
-                    style={[
-                      styles.boundingBox,
-                      { left, top, width, height }
-                    ]}
-                  >
-                    <View style={styles.labelTag}>
-                      <Text style={styles.labelText}>{className} {confPct}%</Text>
+                  // Convert to pixel-in-container space
+                  const x1px = isNorm ? raw.x1 * imgW : raw.x1;
+                  const y1px = isNorm ? raw.y1 * imgH : raw.y1;
+                  const x2px = isNorm ? raw.x2 * imgW : raw.x2;
+                  const y2px = isNorm ? raw.y2 * imgH : raw.y2;
+
+                  const left = layout.offsetX + x1px * layout.scale;
+                  const top_ = layout.offsetY + y1px * layout.scale;
+                  const w = (x2px - x1px) * layout.scale;
+                  const h = (y2px - y1px) * layout.scale;
+
+                  const label = det.name || (det.class != null ? `Class ${det.class}` : 'Samuel');
+                  const conf = Math.round((det.confidence || 0) * 100);
+
+                  return (
+                    <View key={idx} style={[S.bbox, { left, top: top_, width: w, height: h }]}>
+                      <View style={S.bboxLabel}>
+                        <Text style={S.bboxText}>
+                          {label} {conf}%
+                        </Text>
+                      </View>
                     </View>
-                  </View>
-                );
-              })}
+                  );
+                })}
             </View>
           ) : (
-            <View style={styles.placeholder}>
-              <Text style={styles.placeholderIcon}>📸</Text>
-              <Text style={styles.placeholderTitle}>No Image Captured</Text>
-              <Text style={styles.placeholderSubtitle}>Tap "Take Photo" or "Pick from Gallery" to start</Text>
+            <View style={S.placeholder}>
+              <Text style={S.phIcon}>📸</Text>
+              <Text style={S.phTitle}>No Image Captured</Text>
+              <Text style={S.phSub}>Tap "Take Photo" or "Gallery" below</Text>
             </View>
           )}
 
-          {/* Loading Overlay */}
+          {/* Loading overlay */}
           {loading && (
-            <View style={styles.loadingOverlay}>
+            <View style={S.loadingOverlay}>
               <ActivityIndicator size="large" color="#10B981" />
-              <Text style={styles.loadingText}>Running YOLO Face Detection...</Text>
+              <Text style={S.loadingText}>Running YOLO Detection…</Text>
             </View>
           )}
         </View>
 
-        {/* Results Bar */}
-        <View style={styles.statsCard}>
-          <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Faces Found</Text>
-            <Text style={styles.statValue}>{activeDetections.length}</Text>
+        {/* ── Results bar ── */}
+        <View style={S.statsRow}>
+          <View style={S.statCell}>
+            <Text style={S.statLabel}>Faces</Text>
+            <Text style={S.statVal}>{activeDetections.length}</Text>
           </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Top Class</Text>
-            <Text style={styles.statValue}>
-              {activeDetections[0] ? (activeDetections[0].name || 'Samuel') : '--'}
+          <View style={S.statDiv} />
+          <View style={S.statCell}>
+            <Text style={S.statLabel}>Class</Text>
+            <Text style={S.statVal}>
+              {activeDetections[0]?.name || '--'}
             </Text>
           </View>
-          <View style={styles.statDivider} />
-          <View style={styles.statBox}>
-            <Text style={styles.statLabel}>Latency</Text>
-            <Text style={styles.statValue}>{latency ? `${latency} ms` : '--'}</Text>
+          <View style={S.statDiv} />
+          <View style={S.statCell}>
+            <Text style={S.statLabel}>Latency</Text>
+            <Text style={S.statVal}>{latency != null ? `${latency} ms` : '--'}</Text>
           </View>
         </View>
 
-        {/* Threshold Quick Selectors */}
-        <View style={styles.thresholdCard}>
-          <Text style={styles.thresholdTitle}>Confidence Threshold: {Math.round(confThreshold * 100)}%</Text>
-          <View style={styles.thresholdButtons}>
-            {[0.25, 0.45, 0.65, 0.85].map((val) => (
+        {/* ── Threshold selectors ── */}
+        <View style={S.threshCard}>
+          <Text style={S.threshTitle}>
+            Confidence: {Math.round(confThreshold * 100)}%
+          </Text>
+          <View style={S.threshRow}>
+            {[0.25, 0.45, 0.65, 0.85].map((v) => (
               <TouchableOpacity
-                key={val}
-                style={[
-                  styles.thresholdBtn,
-                  confThreshold === val && styles.thresholdBtnActive
-                ]}
-                onPress={() => setConfThreshold(val)}
+                key={v}
+                style={[S.threshBtn, confThreshold === v && S.threshBtnOn]}
+                onPress={() => setConfThreshold(v)}
               >
-                <Text
-                  style={[
-                    styles.thresholdBtnText,
-                    confThreshold === val && styles.thresholdBtnTextActive
-                  ]}
-                >
-                  {Math.round(val * 100)}%
+                <Text style={[S.threshTxt, confThreshold === v && S.threshTxtOn]}>
+                  {Math.round(v * 100)}%
                 </Text>
               </TouchableOpacity>
             ))}
           </View>
         </View>
-
       </ScrollView>
 
-      {/* Bottom Action Bar */}
-      <View style={styles.bottomBar}>
-        <TouchableOpacity style={styles.secondaryBtn} onPress={pickImage}>
-          <Text style={styles.secondaryBtnText}>🖼️ Gallery</Text>
+      {/* ── Bottom action bar ── */}
+      <View style={S.bottomBar}>
+        <TouchableOpacity style={S.secBtn} onPress={pickImage}>
+          <Text style={S.secBtnTxt}>🖼️ Gallery</Text>
         </TouchableOpacity>
-
-        <TouchableOpacity style={styles.primaryBtn} onPress={takePhoto}>
-          <Text style={styles.primaryBtnText}>📷 Take Photo</Text>
+        <TouchableOpacity style={S.priBtn} onPress={takePhoto}>
+          <Text style={S.priBtnTxt}>📷 Take Photo</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Settings Modal */}
-      <Modal visible={settingsVisible} animationType="slide" transparent={true}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Inference Settings</Text>
+      {/* ── Settings Modal ── */}
+      <Modal visible={settingsVisible} animationType="slide" transparent>
+        <View style={S.modalBg}>
+          <View style={S.modalCard}>
+            <Text style={S.modalTitle}>Inference Settings</Text>
 
-            {/* Offline Demo Mode Toggle */}
+            {/* Demo toggle */}
             <TouchableOpacity
-              style={[styles.demoToggleBtn, demoMode && styles.demoToggleBtnActive]}
-              onPress={() => {
-                setDemoMode(!demoMode);
-                Alert.alert(
-                  demoMode ? 'Cloud Mode Enabled' : 'Demo Mode Enabled',
-                  demoMode
-                    ? 'Inference will now connect to your Cloud Run endpoint.'
-                    : 'Offline Demo Mode is active. Captures will display face detection bounding boxes instantly.'
-                );
-              }}
+              style={[S.demoBtn, demoMode && S.demoBtnOn]}
+              onPress={() => setDemoMode((prev) => !prev)}
             >
-              <Text style={[styles.demoToggleText, demoMode && styles.demoToggleTextActive]}>
-                {demoMode ? '✅ Demo Mode: ON (Offline Simulated)' : '⚡ Demo Mode: OFF (Cloud Run)'}
+              <Text style={[S.demoTxt, demoMode && S.demoTxtOn]}>
+                {demoMode
+                  ? '✅ Demo Mode ON (offline)'
+                  : '⚡ Demo Mode OFF (Cloud Run)'}
               </Text>
             </TouchableOpacity>
 
-            <Text style={styles.inputLabel}>Ultralytics API Key (ul_xxx):</Text>
+            <Text style={S.fieldLabel}>Ultralytics API Key:</Text>
             <TextInput
-              style={styles.textInput}
+              style={S.input}
               value={tempApiKey}
               onChangeText={setTempApiKey}
               placeholder="ul_xxxxxxxxxxxxxxxxxxxx"
               placeholderTextColor="#9CA3AF"
-              secureTextEntry={false}
             />
 
-            <Text style={styles.inputLabel}>Cloud Run Endpoint URL:</Text>
+            <Text style={S.fieldLabel}>Cloud Run Endpoint URL:</Text>
             <TextInput
-              style={styles.textInput}
+              style={S.input}
               value={tempEndpoint}
               onChangeText={setTempEndpoint}
               placeholder="https://...run.app/predict"
               placeholderTextColor="#9CA3AF"
             />
 
-            {/* Test Connection Button */}
+            {/* Test endpoint */}
             <TouchableOpacity
-              style={styles.testBtn}
+              style={S.testBtn}
               disabled={testingEndpoint}
               onPress={async () => {
                 if (!tempEndpoint.trim()) {
-                  Alert.alert('Empty URL', 'Please enter a Cloud Run endpoint URL to test.');
+                  Alert.alert('Empty URL', 'Enter an endpoint first.');
                   return;
                 }
                 setTestingEndpoint(true);
                 try {
-                  const controller = new AbortController();
-                  const tid = setTimeout(() => controller.abort(), 6000);
-                  const res = await fetch(tempEndpoint.trim(), { method: 'GET', signal: controller.signal });
-                  clearTimeout(tid);
-                  if (res.status === 404) {
-                    Alert.alert('Result: 404 Not Found', 'The Cloud Run deployment at this address is inactive or stopped on platform.ultralytics.com.');
-                  } else {
-                    Alert.alert('Endpoint Reachable', `Server responded with HTTP status ${res.status}.`);
-                  }
+                  const ac = new AbortController();
+                  const t = setTimeout(() => ac.abort(), 6000);
+                  const r = await fetch(tempEndpoint.trim(), { method: 'GET', signal: ac.signal });
+                  clearTimeout(t);
+                  Alert.alert(
+                    r.status === 404 ? '404 – Inactive' : 'Reachable ✓',
+                    r.status === 404
+                      ? 'Deployment is stopped on platform.ultralytics.com.'
+                      : `HTTP ${r.status}`
+                  );
                 } catch (e) {
-                  Alert.alert('Connection Failed', e.message);
+                  Alert.alert('Unreachable', e.message);
                 } finally {
                   setTestingEndpoint(false);
                 }
               }}
             >
-              <Text style={styles.testBtnText}>
-                {testingEndpoint ? 'Pinging endpoint...' : '🔍 Test Endpoint Connection'}
+              <Text style={S.testTxt}>
+                {testingEndpoint ? 'Pinging…' : '🔍 Test Endpoint'}
               </Text>
             </TouchableOpacity>
 
-            <View style={styles.modalButtons}>
+            <View style={S.modalBtns}>
               <TouchableOpacity
-                style={styles.modalCancelBtn}
+                style={S.cancelBtn}
                 onPress={() => setSettingsVisible(false)}
               >
-                <Text style={styles.modalCancelText}>Close</Text>
+                <Text style={S.cancelTxt}>Close</Text>
               </TouchableOpacity>
-
               <TouchableOpacity
-                style={styles.modalSaveBtn}
+                style={S.saveBtn}
                 onPress={() => {
                   setApiKey(tempApiKey);
                   if (tempEndpoint.trim()) setEndpointUrl(tempEndpoint.trim());
                   setSettingsVisible(false);
-                  Alert.alert('Saved', 'Settings updated successfully.');
+                  Alert.alert('Saved', 'Settings updated.');
                 }}
               >
-                <Text style={styles.modalSaveText}>Save</Text>
+                <Text style={S.saveTxt}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
-
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#083326',
-  },
+// ─── Styles ──────────────────────────────────────────────
+const S = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#083326' },
+
+  // Header
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: '#0C3B2E',
-    borderBottomWidth: 1,
-    borderBottomColor: '#125442',
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingHorizontal: 16, paddingVertical: 12,
+    backgroundColor: '#0C3B2E', borderBottomWidth: 1, borderBottomColor: '#125442',
   },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   logoBadge: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: '#10B981',
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: 36, height: 36, borderRadius: 10, backgroundColor: '#10B981',
+    alignItems: 'center', justifyContent: 'center',
   },
-  logoText: {
-    color: '#083326',
-    fontWeight: 'bold',
-    fontSize: 16,
+  logoLetter: { color: '#083326', fontWeight: 'bold', fontSize: 16 },
+  headerTitle: { color: '#FFF', fontWeight: 'bold', fontSize: 16 },
+  headerSub: { color: '#6EE7B7', fontSize: 11 },
+  gearBtn: {
+    width: 38, height: 38, borderRadius: 19, backgroundColor: '#125442',
+    alignItems: 'center', justifyContent: 'center',
   },
-  headerTitle: {
-    color: '#FFFFFF',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
-  headerSubtitle: {
-    color: '#6EE7B7',
-    fontSize: 11,
-  },
-  settingsBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#125442',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  settingsBtnText: {
-    fontSize: 18,
-  },
-  scrollContent: {
-    padding: 16,
-    gap: 14,
-  },
+  gearIcon: { fontSize: 18 },
+
+  // Scroll
+  scroll: { padding: CONTAINER_PAD, gap: 14 },
+
+  // Image card
   imageCard: {
-    width: '100%',
-    height: IMAGE_CONTAINER_HEIGHT,
-    backgroundColor: '#0C3B2E',
-    borderRadius: 24,
-    overflow: 'hidden',
-    borderWidth: 2,
-    borderColor: '#125442',
-    position: 'relative',
-    justifyContent: 'center',
-    alignItems: 'center',
+    width: CARD_WIDTH, height: CARD_HEIGHT + CARD_BORDER * 2,
+    backgroundColor: '#0C3B2E', borderRadius: 20, overflow: 'hidden',
+    borderWidth: CARD_BORDER, borderColor: '#125442',
+    justifyContent: 'center', alignItems: 'center',
   },
-  imageWrapper: {
-    width: '100%',
-    height: '100%',
-    position: 'relative',
-  },
-  image: {
-    width: '100%',
-    height: '100%',
-  },
-  placeholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 24,
-  },
-  placeholderIcon: {
-    fontSize: 48,
-    marginBottom: 8,
-  },
-  placeholderTitle: {
-    color: '#E5E7EB',
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
-  placeholderSubtitle: {
-    color: '#9CA3AF',
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 4,
-  },
+  imageWrap: { width: CARD_INNER, height: CARD_HEIGHT, position: 'relative' },
+  image: { width: '100%', height: '100%' },
+
+  // Placeholder
+  placeholder: { alignItems: 'center', justifyContent: 'center', padding: 24 },
+  phIcon: { fontSize: 48, marginBottom: 8 },
+  phTitle: { color: '#E5E7EB', fontWeight: 'bold', fontSize: 16 },
+  phSub: { color: '#9CA3AF', fontSize: 12, textAlign: 'center', marginTop: 4 },
+
+  // Loading
   loadingOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(8, 51, 38, 0.85)',
-    justifyContent: 'center',
-    alignItems: 'center',
+    backgroundColor: 'rgba(8,51,38,0.85)', justifyContent: 'center', alignItems: 'center',
     zIndex: 10,
   },
-  loadingText: {
-    color: '#FFFFFF',
-    marginTop: 12,
-    fontWeight: '600',
-    fontSize: 13,
+  loadingText: { color: '#FFF', marginTop: 12, fontWeight: '600', fontSize: 13 },
+
+  // Bounding box
+  bbox: {
+    position: 'absolute', borderWidth: 2.5, borderColor: '#10B981',
+    backgroundColor: 'rgba(16,185,129,0.12)',
   },
-  boundingBox: {
-    position: 'absolute',
-    borderWidth: 2.5,
-    borderColor: '#10B981',
-    backgroundColor: 'rgba(16, 185, 129, 0.15)',
+  bboxLabel: {
+    position: 'absolute', top: -22, left: 0,
+    backgroundColor: '#0C3B2E', borderColor: '#10B981', borderWidth: 1,
+    paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4,
   },
-  labelTag: {
-    position: 'absolute',
-    top: -24,
-    left: 0,
-    backgroundColor: '#0C3B2E',
-    borderColor: '#10B981',
-    borderWidth: 1,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+  bboxText: { color: '#FFF', fontSize: 11, fontWeight: 'bold' },
+
+  // Stats row
+  statsRow: {
+    flexDirection: 'row', backgroundColor: '#0C3B2E', borderRadius: 18,
+    paddingVertical: 14, paddingHorizontal: 12, borderWidth: 1, borderColor: '#125442',
   },
-  labelText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: 'bold',
+  statCell: { flex: 1, alignItems: 'center' },
+  statLabel: { color: '#9CA3AF', fontSize: 11, fontWeight: '500' },
+  statVal: { color: '#FFF', fontSize: 16, fontWeight: 'bold', marginTop: 3 },
+  statDiv: { width: 1, backgroundColor: '#125442', height: '80%', alignSelf: 'center' },
+
+  // Threshold
+  threshCard: {
+    backgroundColor: '#0C3B2E', borderRadius: 18, padding: 14,
+    borderWidth: 1, borderColor: '#125442',
   },
-  statsCard: {
-    flexDirection: 'row',
-    backgroundColor: '#0C3B2E',
-    borderRadius: 18,
-    paddingVertical: 14,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: '#125442',
+  threshTitle: { color: '#E5E7EB', fontSize: 12, fontWeight: '600', marginBottom: 8 },
+  threshRow: { flexDirection: 'row', gap: 8 },
+  threshBtn: {
+    flex: 1, paddingVertical: 8, borderRadius: 10, backgroundColor: '#083326',
+    borderWidth: 1, borderColor: '#125442', alignItems: 'center',
   },
-  statBox: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  statLabel: {
-    color: '#9CA3AF',
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  statValue: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginTop: 3,
-  },
-  statDivider: {
-    width: 1,
-    backgroundColor: '#125442',
-    height: '80%',
-    alignSelf: 'center',
-  },
-  thresholdCard: {
-    backgroundColor: '#0C3B2E',
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#125442',
-  },
-  thresholdTitle: {
-    color: '#E5E7EB',
-    fontSize: 12,
-    fontWeight: '600',
-    marginBottom: 8,
-  },
-  thresholdButtons: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  thresholdBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
-    backgroundColor: '#083326',
-    borderWidth: 1,
-    borderColor: '#125442',
-    alignItems: 'center',
-  },
-  thresholdBtnActive: {
-    backgroundColor: '#10B981',
-    borderColor: '#10B981',
-  },
-  thresholdBtnText: {
-    color: '#9CA3AF',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  thresholdBtnTextActive: {
-    color: '#083326',
-    fontWeight: 'bold',
-  },
+  threshBtnOn: { backgroundColor: '#10B981', borderColor: '#10B981' },
+  threshTxt: { color: '#9CA3AF', fontSize: 12, fontWeight: '600' },
+  threshTxtOn: { color: '#083326', fontWeight: 'bold' },
+
+  // Bottom bar
   bottomBar: {
-    flexDirection: 'row',
-    padding: 16,
-    backgroundColor: '#0C3B2E',
-    borderTopWidth: 1,
-    borderTopColor: '#125442',
-    gap: 12,
+    flexDirection: 'row', padding: 16, backgroundColor: '#0C3B2E',
+    borderTopWidth: 1, borderTopColor: '#125442', gap: 12,
   },
-  secondaryBtn: {
-    flex: 1,
-    backgroundColor: '#125442',
-    paddingVertical: 14,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
+  secBtn: {
+    flex: 1, backgroundColor: '#125442', paddingVertical: 14, borderRadius: 16,
+    alignItems: 'center', justifyContent: 'center',
   },
-  secondaryBtnText: {
-    color: '#FFFFFF',
-    fontWeight: 'bold',
-    fontSize: 14,
+  secBtnTxt: { color: '#FFF', fontWeight: 'bold', fontSize: 14 },
+  priBtn: {
+    flex: 1.5, backgroundColor: '#10B981', paddingVertical: 14, borderRadius: 16,
+    alignItems: 'center', justifyContent: 'center',
+    shadowColor: '#10B981', shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3, shadowRadius: 8, elevation: 4,
   },
-  primaryBtn: {
-    flex: 1.5,
-    backgroundColor: '#10B981',
-    paddingVertical: 14,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#10B981',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  primaryBtnText: {
-    color: '#083326',
-    fontWeight: 'bold',
-    fontSize: 14,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    justifyContent: 'flex-end',
-  },
+  priBtnTxt: { color: '#083326', fontWeight: 'bold', fontSize: 14 },
+
+  // Modal
+  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end' },
   modalCard: {
-    backgroundColor: '#0C3B2E',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    padding: 24,
-    borderWidth: 1,
-    borderColor: '#125442',
+    backgroundColor: '#0C3B2E', borderTopLeftRadius: 28, borderTopRightRadius: 28,
+    padding: 24, borderWidth: 1, borderColor: '#125442',
   },
-  demoToggleBtn: {
-    backgroundColor: '#083326',
-    borderWidth: 1,
-    borderColor: '#125442',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginBottom: 12,
+  modalTitle: { color: '#FFF', fontSize: 18, fontWeight: 'bold', marginBottom: 16 },
+  demoBtn: {
+    backgroundColor: '#083326', borderWidth: 1, borderColor: '#125442',
+    paddingVertical: 12, paddingHorizontal: 16, borderRadius: 12,
+    alignItems: 'center', marginBottom: 12,
   },
-  demoToggleBtnActive: {
-    backgroundColor: '#10B981',
-    borderColor: '#059669',
-  },
-  demoToggleText: {
-    color: '#6EE7B7',
-    fontWeight: 'bold',
-    fontSize: 13,
-  },
-  demoToggleTextActive: {
-    color: '#083326',
+  demoBtnOn: { backgroundColor: '#10B981', borderColor: '#059669' },
+  demoTxt: { color: '#6EE7B7', fontWeight: 'bold', fontSize: 13 },
+  demoTxtOn: { color: '#083326' },
+  fieldLabel: { color: '#6EE7B7', fontSize: 12, fontWeight: '600', marginTop: 8, marginBottom: 4 },
+  input: {
+    backgroundColor: '#083326', borderWidth: 1, borderColor: '#125442',
+    borderRadius: 12, padding: 10, color: '#FFF', fontSize: 12, fontFamily: 'monospace',
   },
   testBtn: {
-    marginTop: 10,
-    backgroundColor: '#125442',
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: 'center',
+    marginTop: 10, backgroundColor: '#125442', paddingVertical: 10,
+    borderRadius: 10, alignItems: 'center',
   },
-  testBtnText: {
-    color: '#6EE7B7',
-    fontWeight: '600',
-    fontSize: 12,
-  },
-  modalTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: 'bold',
-    marginBottom: 16,
-  },
-  inputLabel: {
-    color: '#6EE7B7',
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 8,
-    marginBottom: 4,
-  },
-  textInput: {
-    backgroundColor: '#083326',
-    borderWidth: 1,
-    borderColor: '#125442',
-    borderRadius: 12,
-    padding: 10,
-    color: '#FFFFFF',
-    fontSize: 12,
-    fontFamily: 'monospace',
-  },
-  modalButtons: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 20,
-  },
-  modalCancelBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    backgroundColor: '#125442',
-  },
-  modalCancelText: {
-    color: '#FFFFFF',
-    fontWeight: '600',
-    fontSize: 13,
-  },
-  modalSaveBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    borderRadius: 10,
-    backgroundColor: '#10B981',
-  },
-  modalSaveText: {
-    color: '#083326',
-    fontWeight: 'bold',
-    fontSize: 13,
-  },
+  testTxt: { color: '#6EE7B7', fontWeight: '600', fontSize: 12 },
+  modalBtns: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 20 },
+  cancelBtn: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 10, backgroundColor: '#125442' },
+  cancelTxt: { color: '#FFF', fontWeight: '600', fontSize: 13 },
+  saveBtn: { paddingVertical: 10, paddingHorizontal: 20, borderRadius: 10, backgroundColor: '#10B981' },
+  saveTxt: { color: '#083326', fontWeight: 'bold', fontSize: 13 },
 });
