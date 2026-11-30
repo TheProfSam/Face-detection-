@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0C3B2E">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Face ID Mobile — Samuel AI</title>
+
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="manifest.json">
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              dark: '#083326',
+              forest: '#0C3B2E',
+              emerald: '#125442',
+              green: '#10B981',
+              lightgreen: '#22C55E',
+              lime: '#4ADE80',
+              bg: '#F4F3EE'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background-color: #083326;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .custom-range {
+      accent-color: #10B981;
+    }
+    /* Safe area padding for iPhones with notch */
+    .safe-top {
+      padding-top: env(safe-area-inset-top, 16px);
+    }
+    .safe-bottom {
+      padding-bottom: env(safe-area-inset-bottom, 20px);
+    }
+  </style>
+</head>
+<body class="min-h-screen text-gray-900 flex justify-center bg-gray-900 select-none">
+
+  <!-- Mobile Frame Container (Responsive: full width on mobile, sleek phone frame on desktop) -->
+  <div class="w-full max-w-md min-h-screen bg-[#F4F3EE] flex flex-col justify-between shadow-2xl relative overflow-hidden">
+
+    <!-- ==================== MOBILE TOP BAR ==================== -->
+    <header class="bg-[#0C3B2E] text-white px-5 safe-top pb-3 pt-3 flex items-center justify-between shadow-md z-20">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-400/30">
+          <i data-lucide="scan-face" class="w-4 h-4"></i>
+        </div>
+        <div>
+          <h1 class="text-sm font-bold tracking-tight leading-tight">Samuel Face AI</h1>
+          <div class="flex items-center gap-1.5 mt-0.5">
+            <span id="header-status-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="header-status-text" class="text-[10px] font-medium text-emerald-300">London Cloud Run</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Settings button -->
+      <button onclick="openConfigModal()" title="Settings" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-emerald-300 flex items-center justify-center transition">
+        <i data-lucide="settings" class="w-4 h-4"></i>
+      </button>
+    </header>
+
+    <!-- ==================== MAIN VIEWPORT (CAMERA / CANVAS / PREVIEW) ==================== -->
+    <main class="flex-1 flex flex-col p-4 space-y-3 relative overflow-y-auto">
+
+      <!-- Viewport Card -->
+      <div class="relative bg-black rounded-3xl overflow-hidden shadow-inner flex items-center justify-center min-h-[360px] aspect-[3/4] border-2 border-gray-800">
+        
+        <!-- Live Video Element (Hidden when not streaming) -->
+        <video id="webcam" autoplay playsinline muted class="absolute inset-0 w-full h-full object-cover hidden"></video>
+
+        <!-- Detection Canvas (Renders image + bounding boxes) -->
+        <canvas id="output-canvas" class="absolute inset-0 w-full h-full object-cover hidden"></canvas>
+
+        <!-- Empty Placeholder when no image or stream -->
+        <div id="viewport-placeholder" class="text-center p-6 text-gray-400 space-y-3 z-10">
+          <div class="w-16 h-16 rounded-3xl bg-gray-900 border border-gray-800 text-emerald-400 flex items-center justify-center mx-auto shadow-lg">
+            <i data-lucide="camera" class="w-8 h-8"></i>
+          </div>
+          <div>
+            <p class="text-sm font-semibold text-gray-200">Ready to Scan Face</p>
+            <p class="text-xs text-gray-400 mt-1">Start your live camera or pick a photo from your gallery</p>
+          </div>
+        </div>
+
+        <!-- Real-time Loading Spinner -->
+        <div id="loading-spinner" class="hidden absolute inset-0 bg-black/80 backdrop-blur-sm z-30 flex flex-col items-center justify-center text-white space-y-3">
+          <div class="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
+          <p class="text-xs font-semibold tracking-wide">Detecting Face with YOLO...</p>
+        </div>
+
+        <!-- Camera HUD Overlays -->
+        <div id="hud-overlay" class="hidden absolute inset-0 pointer-events-none p-4 flex flex-col justify-between z-20">
+          <!-- Top HUD Badges -->
+          <div class="flex items-center justify-between">
+            <span id="hud-face-badge" class="px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md text-emerald-400 font-bold text-xs border border-emerald-500/30">
+              0 Faces
+            </span>
+            <span id="hud-latency-badge" class="px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md text-gray-300 font-mono text-[10px] border border-white/10">
+              -- ms
+            </span>
+          </div>
+
+          <!-- Face target frame guide -->
+          <div class="w-48 h-48 mx-auto border-2 border-dashed border-emerald-400/50 rounded-3xl flex items-center justify-center">
+            <div class="w-full h-full border border-emerald-400/20 rounded-3xl animate-pulse"></div>
+          </div>
+
+          <!-- Bottom Camera Switch button (interactive) -->
+          <div class="flex justify-end pointer-events-auto">
+            <button id="switch-camera-btn" onclick="toggleCameraFacing()" class="w-9 h-9 rounded-full bg-black/75 backdrop-blur-md text-white border border-white/20 flex items-center justify-center active:scale-95 transition">
+              <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detection Result Pill Card -->
+      <div id="result-card" class="bg-white rounded-2xl p-3.5 border border-gray-200/90 shadow-sm flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div id="result-icon-box" class="w-9 h-9 rounded-xl bg-gray-100 text-gray-500 flex items-center justify-center">
+            <i id="result-icon" data-lucide="user-check" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <p id="result-name" class="text-xs font-bold text-gray-900">Waiting for Scan</p>
+            <p id="result-detail" class="text-[11px] text-gray-400 mt-0.5">Threshold: <span id="disp-conf-val">0.45</span></p>
+          </div>
+        </div>
+        <div class="text-right">
+          <span id="result-conf-badge" class="text-xs font-bold px-2 py-1 rounded-lg bg-gray-100 text-gray-600">--%</span>
+        </div>
+      </div>
+
+      <!-- Quick Confidence Slider -->
+      <div class="bg-white rounded-2xl px-4 py-3 border border-gray-200/90 shadow-sm space-y-1.5">
+        <div class="flex justify-between items-center text-xs">
+          <span class="font-semibold text-gray-700">Confidence Threshold</span>
+          <span id="slider-conf-label" class="font-bold text-[#0C3B2E] bg-emerald-100 px-2 py-0.5 rounded text-[11px]">45%</span>
+        </div>
+        <input type="range" id="conf-slider" min="0.10" max="0.95" step="0.05" value="0.45" class="w-full custom-range cursor-pointer">
+      </div>
+
+    </main>
+
+    <!-- ==================== MOBILE BOTTOM CONTROLS ==================== -->
+    <footer class="bg-white border-t border-gray-200/80 px-4 pt-3 safe-bottom space-y-2 z-20">
+      
+      <!-- Primary Action Buttons -->
+      <div class="flex items-center gap-2">
+        <!-- Live Camera Toggle -->
+        <button id="camera-toggle-btn" onclick="toggleCamera()" class="flex-1 py-3 px-3 rounded-2xl font-bold text-xs bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 active:scale-98 transition flex items-center justify-center gap-1.5">
+          <i data-lucide="video" class="w-4 h-4"></i>
+          <span id="camera-btn-text">Open Camera</span>
+        </button>
+
+        <!-- Capture / Run Button -->
+        <button id="snap-btn" onclick="handleSnapOrInference()" class="flex-1 py-3 px-3 rounded-2xl font-bold text-xs bg-[#0C3B2E] text-white hover:bg-[#125442] active:scale-98 shadow-md transition flex items-center justify-center gap-1.5">
+          <i data-lucide="sparkles" class="w-4 h-4 fill-current"></i>
+          <span id="snap-btn-text">Run Inference</span>
+        </button>
+
+        <!-- Gallery Upload Button -->
+        <label class="w-12 h-12 rounded-2xl bg-gray-100 hover:bg-gray-200 active:scale-95 flex items-center justify-center cursor-pointer transition text-gray-700 shrink-0 border border-gray-200">
+          <input type="file" id="file-input" accept="image/*" class="hidden">
+          <i data-lucide="image-plus" class="w-5 h-5"></i>
+        </label>
+      </div>
+
+    </footer>
+
+    <!-- ==================== SETTINGS / CONFIG MODAL ==================== -->
+    <div id="config-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+      <div class="bg-white rounded-3xl w-full max-w-sm p-5 space-y-4 shadow-2xl border border-gray-100 animate-in fade-in slide-in-from-bottom-5">
+        <div class="flex justify-between items-center pb-2 border-b border-gray-100">
+          <div class="flex items-center gap-2">
+            <div class="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center">
+              <i data-lucide="sliders" class="w-4 h-4"></i>
+            </div>
+            <h3 class="font-bold text-sm text-gray-900">Mobile Settings</h3>
+          </div>
+          <button onclick="closeConfigModal()" class="text-gray-400 hover:text-gray-600">
+            <i data-lucide="x" class="w-5 h-5"></i>
+          </button>
+        </div>
+
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Ultralytics API Key</label>
+            <input type="text" id="api-key-input" placeholder="ul_xxxxxxxxxxxxxxxxxxxx" class="w-full px-3 py-2 border border-gray-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-700/20">
+            <p class="text-[10px] text-gray-400 mt-0.5">Required for Cloud Run authentication.</p>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-gray-700 mb-1">Predict Endpoint URL</label>
+            <input type="text" id="endpoint-url-input" class="w-full px-3 py-2 border border-gray-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-emerald-700/20">
+            <p class="text-[10px] text-gray-400 mt-0.5">Cloud Run endpoint ending in <code class="font-mono">/predict</code></p>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button onclick="closeConfigModal()" class="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:bg-gray-100">Cancel</button>
+          <button onclick="saveConfig()" class="px-5 py-2 rounded-xl text-xs font-bold text-white bg-[#0C3B2E] hover:bg-[#125442]">Save</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- ==================== JAVASCRIPT ==================== -->
+  <script>
+    // Initialize Icons
+    lucide.createIcons();
+
+    // App State
+    const state = {
+      endpointUrl: localStorage.getItem('mobile_face_endpoint') || 'https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict',
+      apiKey: localStorage.getItem('face_api_key') || localStorage.getItem('mobile_face_api_key') || '',
+      confThreshold: 0.45,
+      isStreaming: false,
+      cameraFacing: 'user', // 'user' for selfie, 'environment' for rear
+      videoStream: null,
+      currentBlob: null,
+      detections: []
+    };
+
+    // DOM References
+    const video = document.getElementById('webcam');
+    const canvas = document.getElementById('output-canvas');
+    const ctx = canvas.getContext('2d');
+    const placeholder = document.getElementById('viewport-placeholder');
+    const hudOverlay = document.getElementById('hud-overlay');
+    const loadingSpinner = document.getElementById('loading-spinner');
+    const fileInput = document.getElementById('file-input');
+    const confSlider = document.getElementById('conf-slider');
+    const sliderConfLabel = document.getElementById('slider-conf-label');
+    const dispConfVal = document.getElementById('disp-conf-val');
+    const resultName = document.getElementById('result-name');
+    const resultDetail = document.getElementById('result-detail');
+    const resultConfBadge = document.getElementById('result-conf-badge');
+    const resultIconBox = document.getElementById('result-icon-box');
+    const cameraToggleBtn = document.getElementById('camera-toggle-btn');
+    const cameraBtnText = document.getElementById('camera-btn-text');
+    const snapBtnText = document.getElementById('snap-btn-text');
+    const hudFaceBadge = document.getElementById('hud-face-badge');
+    const hudLatencyBadge = document.getElementById('hud-latency-badge');
+
+    function init() {
+      setupEventListeners();
+      checkServerStatus();
+    }
+
+    function setupEventListeners() {
+      // Confidence Slider
+      confSlider.addEventListener('input', (e) => {
+        state.confThreshold = parseFloat(e.target.value);
+        sliderConfLabel.textContent = `${Math.round(state.confThreshold * 100)}%`;
+        dispConfVal.textContent = state.confThreshold.toFixed(2);
+        if (state.detections.length > 0 && !state.isStreaming) {
+          renderDetections();
+        }
+      });
+
+      // File upload from gallery
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files[0]) {
+          handleImageFile(e.target.files[0]);
+        }
+      });
+    }
+
+    // Toggle Camera On/Off
+    async function toggleCamera() {
+      if (state.isStreaming) {
+        stopCamera();
+      } else {
+        await startCamera();
+      }
+    }
+
+    async function startCamera() {
+      try {
+        if (state.videoStream) {
+          state.videoStream.getTracks().forEach(track => track.stop());
+        }
+
+        const constraints = {
+          video: {
+            facingMode: state.cameraFacing,
+            width: { ideal: 720 },
+            height: { ideal: 960 }
+          },
+          audio: false
+        };
+
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        state.videoStream = stream;
+        video.srcObject = stream;
+        video.classList.remove('hidden');
+        placeholder.classList.add('hidden');
+        canvas.classList.add('hidden');
+        hudOverlay.classList.remove('hidden');
+        state.isStreaming = true;
+
+        cameraBtnText.textContent = 'Stop Camera';
+        cameraToggleBtn.classList.replace('bg-emerald-50', 'bg-red-50');
+        cameraToggleBtn.classList.replace('text-emerald-800', 'text-red-700');
+        cameraToggleBtn.classList.replace('border-emerald-300', 'border-red-300');
+        snapBtnText.textContent = 'Snap & Detect';
+
+      } catch (err) {
+        console.error("Camera access error:", err);
+        alert("Camera permission denied or camera not found. You can still pick images using the gallery button.");
+      }
+    }
+
+    function stopCamera() {
+      if (state.videoStream) {
+        state.videoStream.getTracks().forEach(track => track.stop());
+        state.videoStream = null;
+      }
+      video.classList.add('hidden');
+      state.isStreaming = false;
+
+      cameraBtnText.textContent = 'Open Camera';
+      cameraToggleBtn.classList.replace('bg-red-50', 'bg-emerald-50');
+      cameraToggleBtn.classList.replace('text-red-700', 'text-emerald-800');
+      cameraToggleBtn.classList.replace('border-red-300', 'border-emerald-300');
+      snapBtnText.textContent = 'Run Inference';
+
+      if (!state.currentBlob) {
+        placeholder.classList.remove('hidden');
+        hudOverlay.classList.add('hidden');
+      }
+    }
+
+    function toggleCameraFacing() {
+      state.cameraFacing = state.cameraFacing === 'user' ? 'environment' : 'user';
+      if (state.isStreaming) {
+        startCamera();
+      }
+    }
+
+    // Handles user pressing Snap or Run Inference
+    async function handleSnapOrInference() {
+      if (state.isStreaming) {
+        // Snap frame from video
+        captureVideoFrame();
+      } else if (state.currentBlob) {
+        // Run inference on current image
+        await runInference(state.currentBlob);
+      } else {
+        alert("Please open the camera or select an image from your gallery first.");
+      }
+    }
+
+    function captureVideoFrame() {
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 480;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      stopCamera();
+
+      canvas.classList.remove('hidden');
+      hudOverlay.classList.remove('hidden');
+
+      canvas.toBlob(async (blob) => {
+        state.currentBlob = blob;
+        await runInference(blob);
+      }, 'image/jpeg', 0.92);
+    }
+
+    function handleImageFile(file) {
+      if (state.isStreaming) stopCamera();
+
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = async () => {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          ctx.drawImage(img, 0, 0);
+
+          canvas.classList.remove('hidden');
+          placeholder.classList.add('hidden');
+          hudOverlay.classList.remove('hidden');
+
+          state.currentBlob = file;
+          state.detections = [];
+          await runInference(file);
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // Main Inference Call to Cloud Run
+    async function runInference(blob) {
+      loadingSpinner.classList.remove('hidden');
+      const startTime = performance.now();
+
+      try {
+        const formData = new FormData();
+        formData.append('file', blob, 'mobile_capture.jpg');
+        formData.append('conf', state.confThreshold);
+        formData.append('names', 'true');
+        formData.append('imgsz', '640');
+
+        const headers = {};
+        if (state.apiKey) {
+          let k = state.apiKey.trim();
+          if (k.toLowerCase().startsWith('bearer ')) k = k.slice(7).trim();
+          headers['Authorization'] = `Bearer ${k}`;
+        }
+
+        const res = await fetch(state.endpointUrl, {
+          method: 'POST',
+          headers: headers,
+          body: formData
+        });
+
+        const elapsed = Math.round(performance.now() - startTime);
+        hudLatencyBadge.textContent = `${elapsed} ms`;
+
+        if (!res.ok) {
+          if (res.status === 401) {
+            throw new Error("401 Unauthorized: Tap Settings and enter your Ultralytics Platform API key.");
+          }
+          throw new Error(`Server returned status ${res.status}`);
+        }
+
+        const data = await res.json();
+        
+        let detections = [];
+        if (data.images && data.images[0] && data.images[0].results) {
+          detections = data.images[0].results;
+        } else if (data.results) {
+          detections = data.results;
+        }
+
+        state.detections = detections;
+        renderDetections();
+
+      } catch (err) {
+        console.error("Mobile inference error:", err);
+        alert(err.message);
+        resultName.textContent = "Inference Failed";
+        resultDetail.textContent = err.message;
+        resultConfBadge.textContent = "Error";
+      } finally {
+        loadingSpinner.classList.add('hidden');
+      }
+    }
+
+    // Render Bounding Boxes on Canvas
+    function renderDetections() {
+      // Re-draw base image
+      const active = state.detections.filter(d => (d.confidence || 0) >= state.confThreshold);
+      hudFaceBadge.textContent = `${active.length} ${active.length === 1 ? 'Face' : 'Faces'}`;
+
+      if (active.length > 0) {
+        const top = active[0];
+        const className = top.name || (top.class !== undefined ? `Class ${top.class}` : 'Face');
+        const confPct = Math.round((top.confidence || 0) * 100);
+
+        resultName.textContent = `Identified: ${className}`;
+        resultDetail.textContent = `${active.length} face(s) located in frame`;
+        resultConfBadge.textContent = `${confPct}%`;
+        resultConfBadge.className = 'text-xs font-bold px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800';
+
+        resultIconBox.className = 'w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center';
+        resultIconBox.innerHTML = '<i data-lucide="check-circle" class="w-5 h-5"></i>';
+      } else {
+        resultName.textContent = "No Face Detected";
+        resultDetail.textContent = "Try adjusting lighting or lowering threshold";
+        resultConfBadge.textContent = "0%";
+        resultConfBadge.className = 'text-xs font-bold px-2 py-1 rounded-lg bg-gray-100 text-gray-500';
+
+        resultIconBox.className = 'w-9 h-9 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center';
+        resultIconBox.innerHTML = '<i data-lucide="user-x" class="w-5 h-5"></i>';
+      }
+      lucide.createIcons();
+
+      // Draw boxes on Canvas
+      active.forEach((det, idx) => {
+        const box = det.box || {};
+        const x = box.x1;
+        const y = box.y1;
+        const w = box.x2 - box.x1;
+        const h = box.y2 - box.y1;
+        const className = det.name || (det.class !== undefined ? `Class ${det.class}` : 'Face');
+        const confPct = Math.round((det.confidence || 0) * 100);
+
+        ctx.save();
+        ctx.strokeStyle = '#10B981';
+        ctx.lineWidth = Math.max(3, Math.round(canvas.width / 180));
+        ctx.strokeRect(x, y, w, h);
+
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.15)';
+        ctx.fillRect(x, y, w, h);
+
+        // Label Tag
+        const tagText = `${className} ${confPct}%`;
+        const fontSize = Math.max(14, Math.round(canvas.width / 32));
+        ctx.font = `bold ${fontSize}px sans-serif`;
+        const textW = ctx.measureText(tagText).width;
+        const pad = 6;
+
+        ctx.fillStyle = '#0C3B2E';
+        ctx.beginPath();
+        ctx.roundRect(x, y - (fontSize + pad * 2) > 0 ? y - (fontSize + pad * 2) : y, textW + pad * 2, fontSize + pad * 1.5, 6);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tagText, x + pad, (y - (fontSize + pad * 2) > 0 ? y - (fontSize + pad * 2) : y) + (fontSize + pad * 1.5) / 2);
+        ctx.restore();
+      });
+    }
+
+    // Settings Modal
+    function openConfigModal() {
+      document.getElementById('api-key-input').value = state.apiKey;
+      document.getElementById('endpoint-url-input').value = state.endpointUrl;
+      document.getElementById('config-modal').classList.remove('hidden');
+    }
+
+    function closeConfigModal() {
+      document.getElementById('config-modal').classList.add('hidden');
+    }
+
+    function saveConfig() {
+      const k = document.getElementById('api-key-input').value.trim();
+      const u = document.getElementById('endpoint-url-input').value.trim();
+      state.apiKey = k;
+      if (u) state.endpointUrl = u;
+
+      localStorage.setItem('face_api_key', k);
+      localStorage.setItem('mobile_face_endpoint', state.endpointUrl);
+
+      closeConfigModal();
+      checkServerStatus();
+      alert("Settings saved!");
+    }
+
+    async function checkServerStatus() {
+      const dot = document.getElementById('header-status-dot');
+      const text = document.getElementById('header-status-text');
+      try {
+        const u = new URL(state.endpointUrl);
+        const res = await fetch(`${u.origin}/health`);
+        if (res.ok) {
+          dot.className = "w-1.5 h-1.5 rounded-full bg-emerald-400";
+          text.textContent = "Cloud Run Online";
+        } else {
+          throw new Error();
+        }
+      } catch(e) {
+        dot.className = "w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse";
+        text.textContent = "Connecting...";
+      }
+    }
+
+    // Run
+    init();
+  </script>
+</body>
+</html>

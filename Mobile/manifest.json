@@ -1,0 +1,18 @@
+{
+  "name": "Samuel Face ID",
+  "short_name": "Face AI",
+  "description": "Mobile Face Recognition and YOLO Inference App",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#083326",
+  "theme_color": "#0C3B2E",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "https://cdn.jsdelivr.net/npm/lucide-static@latest/icons/scan-face.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

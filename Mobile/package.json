@@ -1,0 +1,12 @@
+{
+  "name": "samuel-face-ai-mobile",
+  "version": "1.0.0",
+  "description": "Mobile Face Recognition PWA and Inference Interface",
+  "main": "index.html",
+  "scripts": {
+    "start": "python -m http.server 8080"
+  },
+  "keywords": ["face-recognition", "mobile-app", "yolo", "pwa"],
+  "author": "Samuel",
+  "license": "MIT"
+}
