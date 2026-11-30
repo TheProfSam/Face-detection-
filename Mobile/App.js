@@ -30,17 +30,17 @@ export default function App() {
   const [latency, setLatency] = useState(null);
   const [confThreshold, setConfThreshold] = useState(0.35);
 
-  // Settings
+  // Settings: defaults to your local YOLO inference server on PC
   const [endpointUrl, setEndpointUrl] = useState(
-    'https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict'
+    'http://10.212.4.194:5000/predict'
   );
   const [apiKey, setApiKey] = useState('');
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [tempApiKey, setTempApiKey] = useState('');
   const [tempEndpoint, setTempEndpoint] = useState(
-    'https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict'
+    'http://10.212.4.194:5000/predict'
   );
-  const [demoMode, setDemoMode] = useState(true);
+  const [demoMode, setDemoMode] = useState(false);
   const [testingEndpoint, setTestingEndpoint] = useState(false);
 
   // ─── Face Detection Simulation (Realistic Tight Face Box) ───
@@ -233,7 +233,7 @@ export default function App() {
           <View>
             <Text style={styles.headerTitle}>Samuel Face ID</Text>
             <Text style={styles.headerSubtitle}>
-              YOLOv8n · {demoMode ? 'Offline Mode' : 'Cloud Mode'}
+              YOLOv8n · {demoMode ? 'Offline Simulation' : 'Live Model Server'}
             </Text>
           </View>
         </View>
