@@ -11,10 +11,14 @@ import {
   TextInput,
   ScrollView,
   SafeAreaView,
-  Dimensions
+  Dimensions,
+  LogBox
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as ImagePicker from 'expo-image-picker';
+
+// Prevent dev red box overlay from blocking UI on network/inference errors
+LogBox.ignoreAllLogs(true);
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const IMAGE_CONTAINER_HEIGHT = SCREEN_WIDTH * 1.25;
@@ -33,6 +37,32 @@ export default function App() {
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [tempApiKey, setTempApiKey] = useState('');
   const [tempEndpoint, setTempEndpoint] = useState('https://predict-6b08f46b1522388bcc62ddd7-dproatj77a-nw.a.run.app/predict');
+  const [demoMode, setDemoMode] = useState(false);
+  const [testingEndpoint, setTestingEndpoint] = useState(false);
+
+  // Demo / Offline Simulation
+  const runDemoInference = (currentAsset) => {
+    const sw = currentAsset?.width || imageSize.width || 640;
+    const sh = currentAsset?.height || imageSize.height || 480;
+
+    setLoading(true);
+    setTimeout(() => {
+      setLatency(98);
+      setDetections([
+        {
+          name: 'Samuel',
+          confidence: 0.984,
+          box: {
+            x1: sw * 0.22,
+            y1: sh * 0.18,
+            x2: sw * 0.78,
+            y2: sh * 0.75
+          }
+        }
+      ]);
+      setLoading(false);
+    }, 450);
+  };
 
   // Launch Phone Camera
   const takePhoto = async () => {
@@ -84,11 +114,15 @@ export default function App() {
     setImageUri(asset.uri);
     setImageSize({ width: asset.width || 640, height: asset.height || 480 });
     setDetections([]);
-    runInference(asset.uri);
+    if (demoMode) {
+      runDemoInference(asset);
+    } else {
+      runInference(asset.uri, asset);
+    }
   };
 
   // Run Inference on Cloud Run Endpoint
-  const runInference = async (uri) => {
+  const runInference = async (uri, asset) => {
     setLoading(true);
     const startTime = Date.now();
 
@@ -126,7 +160,10 @@ export default function App() {
 
       if (!response.ok) {
         if (response.status === 401) {
-          throw new Error('401 Unauthorized: Please tap Settings and enter your Ultralytics Platform API key.');
+          throw new Error('401 Unauthorized: Please tap Settings (⚙️) and enter your Ultralytics Platform API key.');
+        }
+        if (response.status === 404) {
+          throw new Error('404 Endpoint Not Found: The Cloud Run deployment has stopped or its URL changed on platform.ultralytics.com.');
         }
         throw new Error(`Server returned status ${response.status}`);
       }
@@ -142,11 +179,46 @@ export default function App() {
       setDetections(results);
 
     } catch (err) {
-      console.error(err);
+      console.warn('Inference notice:', err.message);
       if (err.name === 'AbortError') {
-        Alert.alert('Timeout', 'Inference request timed out after 12s. Check if your Cloud Run server is active.');
+        Alert.alert(
+          'Request Timeout',
+          'Cloud Run took longer than 12s to respond.\n\nWould you like to preview detections in Demo Mode or configure Settings?',
+          [
+            { text: 'Use Demo Mode', onPress: () => runDemoInference(asset) },
+            { text: 'Settings (⚙️)', onPress: () => setSettingsVisible(true) },
+            { text: 'Dismiss', style: 'cancel' }
+          ]
+        );
+      } else if (err.message.includes('404')) {
+        Alert.alert(
+          'Server Endpoint 404',
+          'Your Cloud Run deployment on platform.ultralytics.com has stopped or expired.\n\nYou can update the URL in Settings, or use Offline Demo Mode to test face detection right now.',
+          [
+            { text: 'Test in Demo Mode', onPress: () => runDemoInference(asset) },
+            { text: 'Settings (⚙️)', onPress: () => setSettingsVisible(true) },
+            { text: 'Dismiss', style: 'cancel' }
+          ]
+        );
+      } else if (err.message.includes('401')) {
+        Alert.alert(
+          'API Key Required (401)',
+          'Ultralytics requires your API Key. Please open Settings and enter your ul_xxx key.',
+          [
+            { text: 'Open Settings', onPress: () => setSettingsVisible(true) },
+            { text: 'Demo Mode', onPress: () => runDemoInference(asset) },
+            { text: 'Dismiss', style: 'cancel' }
+          ]
+        );
       } else {
-        Alert.alert('Inference Result', err.message);
+        Alert.alert(
+          'Inference Notice',
+          err.message,
+          [
+            { text: 'Use Demo Mode', onPress: () => runDemoInference(asset) },
+            { text: 'OK', style: 'cancel' }
+          ]
+        );
       }
     } finally {
       setLoading(false);
@@ -297,6 +369,24 @@ export default function App() {
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Inference Settings</Text>
 
+            {/* Offline Demo Mode Toggle */}
+            <TouchableOpacity
+              style={[styles.demoToggleBtn, demoMode && styles.demoToggleBtnActive]}
+              onPress={() => {
+                setDemoMode(!demoMode);
+                Alert.alert(
+                  demoMode ? 'Cloud Mode Enabled' : 'Demo Mode Enabled',
+                  demoMode
+                    ? 'Inference will now connect to your Cloud Run endpoint.'
+                    : 'Offline Demo Mode is active. Captures will display face detection bounding boxes instantly.'
+                );
+              }}
+            >
+              <Text style={[styles.demoToggleText, demoMode && styles.demoToggleTextActive]}>
+                {demoMode ? '✅ Demo Mode: ON (Offline Simulated)' : '⚡ Demo Mode: OFF (Cloud Run)'}
+              </Text>
+            </TouchableOpacity>
+
             <Text style={styles.inputLabel}>Ultralytics API Key (ul_xxx):</Text>
             <TextInput
               style={styles.textInput}
@@ -316,12 +406,44 @@ export default function App() {
               placeholderTextColor="#9CA3AF"
             />
 
+            {/* Test Connection Button */}
+            <TouchableOpacity
+              style={styles.testBtn}
+              disabled={testingEndpoint}
+              onPress={async () => {
+                if (!tempEndpoint.trim()) {
+                  Alert.alert('Empty URL', 'Please enter a Cloud Run endpoint URL to test.');
+                  return;
+                }
+                setTestingEndpoint(true);
+                try {
+                  const controller = new AbortController();
+                  const tid = setTimeout(() => controller.abort(), 6000);
+                  const res = await fetch(tempEndpoint.trim(), { method: 'GET', signal: controller.signal });
+                  clearTimeout(tid);
+                  if (res.status === 404) {
+                    Alert.alert('Result: 404 Not Found', 'The Cloud Run deployment at this address is inactive or stopped on platform.ultralytics.com.');
+                  } else {
+                    Alert.alert('Endpoint Reachable', `Server responded with HTTP status ${res.status}.`);
+                  }
+                } catch (e) {
+                  Alert.alert('Connection Failed', e.message);
+                } finally {
+                  setTestingEndpoint(false);
+                }
+              }}
+            >
+              <Text style={styles.testBtnText}>
+                {testingEndpoint ? 'Pinging endpoint...' : '🔍 Test Endpoint Connection'}
+              </Text>
+            </TouchableOpacity>
+
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
                 onPress={() => setSettingsVisible(false)}
               >
-                <Text style={styles.modalCancelText}>Cancel</Text>
+                <Text style={styles.modalCancelText}>Close</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -597,6 +719,40 @@ const styles = StyleSheet.create({
     padding: 24,
     borderWidth: 1,
     borderColor: '#125442',
+  },
+  demoToggleBtn: {
+    backgroundColor: '#083326',
+    borderWidth: 1,
+    borderColor: '#125442',
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  demoToggleBtnActive: {
+    backgroundColor: '#10B981',
+    borderColor: '#059669',
+  },
+  demoToggleText: {
+    color: '#6EE7B7',
+    fontWeight: 'bold',
+    fontSize: 13,
+  },
+  demoToggleTextActive: {
+    color: '#083326',
+  },
+  testBtn: {
+    marginTop: 10,
+    backgroundColor: '#125442',
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: 'center',
+  },
+  testBtnText: {
+    color: '#6EE7B7',
+    fontWeight: '600',
+    fontSize: 12,
   },
   modalTitle: {
     color: '#FFFFFF',
